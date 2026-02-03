@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>FPS NEURAL NEXUS - Performance Site</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@900&family=JetBrains+Mono:wght@700&display=swap" rel="stylesheet">
+    <style>
+        :root { --accent: #00f3ff; --bg: #01040a; }
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        body, html { 
+            margin: 0; padding: 0; width: 100%; height: 100%; 
+            background: var(--bg); font-family: 'Inter', sans-serif; 
+            color: #fff; overflow: hidden;
+        }
+
+        /* 3D背景レイヤー */
+        #web-bg-canvas {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            z-index: 1; pointer-events: none;
+        }
+
+        /* コンテンツ配置 */
+        #main-interface {
+            position: relative; z-index: 10;
+            width: 100%; height: 100%;
+            display: flex; flex-direction: column;
+            justify-content: space-between;
+        }
+
+        /* FPSクリスタル表示 */
+        .hero-view {
+            flex: 1; display: flex; align-items: center; justify-content: center;
+        }
+        .crystal-stat {
+            font-size: min(28vw, 220px); font-weight: 900; line-height: 1;
+            color: rgba(255, 255, 255, 0.04);
+            -webkit-text-stroke: 1.5px rgba(255, 255, 255, 0.45);
+            backdrop-filter: blur(12px);
+            text-shadow: 0 20px 60px rgba(0,0,0,0.6);
+            user-select: none;
+        }
+
+        /* 下部：スクローラブル・グラフ・モジュール */
+        .analytics-tray {
+            background: rgba(0, 0, 0, 0.5);
+            backdrop-filter: blur(20px);
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+            padding: 20px 0;
+            z-index: 20;
+        }
+
+        .scroll-viewport {
+            width: 100%; overflow-x: auto; overflow-y: hidden;
+            white-space: nowrap; cursor: grab; padding: 0 20px;
+            -webkit-overflow-scrolling: touch;
+        }
+        .scroll-viewport:active { cursor: grabbing; }
+        .scroll-viewport::-webkit-scrollbar { height: 3px; }
+        .scroll-viewport::-webkit-scrollbar-thumb { background: var(--accent); }
+
+        .graph-content {
+            display: inline-block; width: 3000px; height: 140px; position: relative;
+        }
+        #graph-canvas { width: 100%; height: 100%; }
+
+        /* UIラベル */
+        .u-label {
+            font-family: 'JetBrains Mono', monospace; font-size: 10px;
+            letter-spacing: 0.4em; color: var(--accent); text-transform: uppercase;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="web-bg-canvas"></div>
+
+    <div id="main-interface">
+        <header class="p-6 flex justify-between items-start">
+            <div>
+                <span class="u-label">System_Monitor_v2.5</span>
+                <p class="text-[9px] opacity-30 mt-1">STATUS: OPERATIONAL</p>
+            </div>
+            <div class="text-right">
+                <span id="lat-display" class="font-mono text-xs opacity-60">LATENCY: --ms</span>
+            </div>
+        </header>
+
+        <div class="hero-view">
+            <div id="fps-display" class="crystal-stat">--</div>
+        </div>
+
+        <div class="analytics-tray">
+            <div class="px-6 flex justify-between items-end mb-4">
+                <span class="u-label">Timeline_History (Swipe to Scroll)</span>
+                <span id="stability-display" class="text-xs font-bold">STABILITY: --%</span>
+            </div>
+
+            <div class="scroll-viewport" id="graph-scroller">
+                <div class="graph-content">
+                    <canvas id="graph-canvas"></canvas>
+                </div>
+            </div>
+
+            <div class="px-6 mt-6">
+                <input type="range" id="load-slider" min="0" max="100" value="0" 
+                    class="w-full h-1 bg-white/10 appearance-none rounded-full accent-cyan-400">
+                <div class="flex justify-between text-[8px] opacity-20 mt-2 font-mono">
+                    <span>IDLE</span><span>MAX_STRESS_TEST</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- 3D Background Setup ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.getElementById('web-bg-canvas').appendChild(renderer.domElement);
+
+        const starGeo = new THREE.BufferGeometry();
+        const starPos = [];
+        for(let i=0; i<1000; i++) starPos.push((Math.random()-0.5)*600, (Math.random()-0.5)*600, (Math.random()-0.5)*600);
+        starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
+        const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0x00f3ff, size: 0.8, transparent: true, opacity: 0.3 }));
+        scene.add(stars);
+        camera.position.z = 160;
+
+        // --- Performance Monitor Logic ---
+        const fpsText = document.getElementById('fps-display');
+        const scroller = document.getElementById('graph-scroller');
+        const gCanvas = document.getElementById('graph-canvas');
+        const gCtx = gCanvas.getContext('2d');
+        const loadSlider = document.getElementById('load-slider');
+
+        let lastFrameTime = performance.now();
+        let fpsData = new Array(500).fill(60);
+        let frameCounter = 0;
+        let userTouching = false;
+
+        gCanvas.width = 3000;
+        gCanvas.height = 140;
+
+        function mainLoop() {
+            const now = performance.now();
+            const delta = now - lastFrameTime;
+            lastFrameTime = now;
+
+            // Simulate System Load
+            const stress = parseInt(loadSlider.value);
+            if(stress > 0) {
+                const start = performance.now();
+                while(performance.now() - start < (stress/4)) {}
+            }
+
+            const currentFps = Math.min(999, Math.round(1000 / delta));
+            fpsData.push(currentFps);
+            if(fpsData.length > 500) fpsData.shift();
+
+            if(frameCounter % 3 === 0) {
+                fpsText.innerText = currentFps.toString().padStart(2, '0');
+                document.getElementById('lat-display').innerText = `LATENCY: ${delta.toFixed(1)}ms`;
+                
+                const recent = fpsData.slice(-60);
+                const avg = recent.reduce((a,b)=>a+b,0) / recent.length;
+                const min = Math.min(...recent);
+                document.getElementById('stability-display').innerText = `STABILITY: ${Math.round((min/avg)*100)}%`;
+                
+                drawTimeline();
+            }
+
+            // Auto-scroll to latest
+            if(!userTouching) {
+                scroller.scrollLeft = scroller.scrollWidth;
+            }
+
+            stars.rotation.y += 0.0006;
+            renderer.render(scene, camera);
+            frameCounter++;
+            requestAnimationFrame(mainLoop);
+        }
+
+        function drawTimeline() {
+            gCtx.clearRect(0, 0, gCanvas.width, gCanvas.height);
+            const w = gCanvas.width;
+            const h = gCanvas.height;
+            const step = w / (fpsData.length - 1);
+
+            // Area Gradient
+            gCtx.beginPath();
+            gCtx.moveTo(0, h);
+            for(let i = 0; i < fpsData.length; i++) {
+                gCtx.lineTo(i * step, h - (fpsData[i] / 200) * h);
+            }
+            gCtx.lineTo(w, h);
+            const grad = gCtx.createLinearGradient(0, 0, 0, h);
+            grad.addColorStop(0, 'rgba(0, 243, 255, 0.2)');
+            grad.addColorStop(1, 'transparent');
+            gCtx.fillStyle = grad;
+            gCtx.fill();
+
+            // Line
+            gCtx.beginPath();
+            gCtx.strokeStyle = '#00f3ff';
+            gCtx.lineWidth = 2;
+            for(let i = 0; i < fpsData.length; i++) {
+                const x = i * step;
+                const y = h - (fpsData[i] / 200) * h;
+                if(i === 0) gCtx.moveTo(x, y);
+                else gCtx.lineTo(x, y);
+            }
+            gCtx.stroke();
+        }
+
+        // Interaction Controls
+        const stopAutoScroll = () => userTouching = true;
+        const checkResumeScroll = () => {
+            if(scroller.scrollLeft + scroller.clientWidth >= scroller.scrollWidth - 30) {
+                userTouching = false;
+            }
+        };
+
+        scroller.addEventListener('mousedown', stopAutoScroll);
+        scroller.addEventListener('touchstart', stopAutoScroll, {passive: true});
+        window.addEventListener('mouseup', checkResumeScroll);
+        window.addEventListener('touchend', checkResumeScroll);
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        mainLoop();
+    </script>
+</body>
+</html>
